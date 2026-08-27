@@ -1,0 +1,9 @@
+# ui-cw-terminal bundle layer.
+#
+# One dual-face row: the node half activates in the Loader (this package's
+# `apply` from src/index.ts); the browser half is a dsh.client roster row the
+# modules node half scans into window.__DSH_BOOT__ and serves as
+# /plugins/<name>/client.js.
+- insert:
+    - id: ui-cw-terminal
+      name: '@dsh-plugins/ui-cw-terminal'
