@@ -49,11 +49,19 @@ const DEFAULT_HEIGHT = 240
 const COLLAPSED_HEIGHT = 30
 /** CSS variable driving the official UI push; also read by the stylesheet. */
 const HEIGHT_VAR = '--dsh-terminal-height'
-/** Root-level push stylesheet: official UI yields to the panel. */
+/**
+ * Root-level push stylesheet: keeps the transition curve for the push (the
+ * actual margin is applied imperatively — see applyPush — because this
+ * shell's column markup is content-hashed and has proven selector-hostile).
+ */
 const PUSH_CSS = [
   `:root { ${HEIGHT_VAR}: ${DEFAULT_HEIGHT}px; }`,
-  `#root { margin-bottom: var(${HEIGHT_VAR}); transition: margin-bottom 160ms ease; }`,
-  `:root[data-dsh-terminal-dragging] #root { transition: none; }`,
+  `#root :has(> [data-shell-overlay]) > :nth-child(2) {`,
+  `  transition: margin-bottom 160ms ease;`,
+  `}`,
+  `:root[data-dsh-terminal-dragging] #root :has(> [data-shell-overlay]) > :nth-child(2) {`,
+  `  transition: none;`,
+  `}`,
 ].join('\n')
 
 /** Font-size floor/ceiling for the fixed-grid auto-fit. */
@@ -100,6 +108,40 @@ export function TerminalPanel(
         exitedRef.current = result.value.exited
       }
     })
+  }
+
+  /**
+   * Imperatively push the conversation column up by `px` (inline style — no
+   * selector fights): the column is the frame's 2nd element child, and the
+   * frame is the parent of the [data-shell-overlay] layer (child order is
+   * pinned by the official AppFrame: sidebar, conversation, details, overlay).
+   * Only the conversation column moves; the sidebar column keeps its height.
+   */
+  const applyPush = (px: number): void => {
+    const overlay = document.querySelector('[data-shell-overlay]')
+    const column = overlay?.parentElement?.children[1]
+    if (!(column instanceof HTMLElement)) return
+    if (px <= COLLAPSED_HEIGHT) {
+      column.style.removeProperty('margin-bottom')
+    } else {
+      column.style.marginBottom = `${px}px`
+      column.style.minHeight = '0'
+    }
+  }
+
+  /**
+   * Keep the panel's left edge clear of the sidebar column: the sidebar stays
+   * full-height (only the conversation column is pushed), so a full-width
+   * panel would cover its bottom strip. The sidebar width has no CSS
+   * variable to read (unlike the file explorer dock's --dsh-fileexplorer-width
+   * used by the panel's right edge), so the first frame child is measured.
+   */
+  const applySidebarGap = (): void => {
+    const panel = panelRef.current
+    const overlay = document.querySelector('[data-shell-overlay]')
+    if (panel === null || overlay === null) return
+    const sidebar = overlay.parentElement?.children[0]
+    panel.style.left = sidebar instanceof HTMLElement ? `${sidebar.offsetWidth}px` : '0px'
   }
 
   // Workspace switch: reload the workspace's tab list (auto-creating its
@@ -214,8 +256,24 @@ export function TerminalPanel(
   useEffect(() => {
     const panel = panelRef.current
     if (panel === null) return
-    panel.style.setProperty(HEIGHT_VAR, collapsed ? `${COLLAPSED_HEIGHT}px` : `${heightPx}px`)
+    const px = collapsed ? COLLAPSED_HEIGHT : heightPx
+    panel.style.setProperty(HEIGHT_VAR, `${px}px`)
+    applyPush(px)
   }, [collapsed, heightPx])
+
+  // Sidebar width tracking: the panel's left edge follows the sidebar column
+  // (collapse/expand and drags change it at runtime). The right edge rides
+  // the file explorer dock's --dsh-fileexplorer-width variable (CSS).
+  useEffect(() => {
+    applySidebarGap()
+    const overlay = document.querySelector('[data-shell-overlay]')
+    const sidebar = overlay?.parentElement?.children[0]
+    if (!(sidebar instanceof HTMLElement)) return
+    const observer = new ResizeObserver(() => { applySidebarGap() })
+    observer.observe(sidebar)
+    return () => { observer.disconnect() }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- stable helper reading live DOM.
+  }, [])
 
   const handleNew = (): void => {
     if (workspace === undefined) return
@@ -254,7 +312,11 @@ export function TerminalPanel(
     const startHeight = panel.getBoundingClientRect().height
     const drag = (move: PointerEvent): void => {
       const height = Math.max(COLLAPSED_HEIGHT + 4, startHeight + startY - move.clientY)
+      // Drive the panel's own height directly (React's style height only
+      // commits on pointerup via setHeightPx) plus the push variable.
+      panel.style.height = `${height}px`
       panel.style.setProperty(HEIGHT_VAR, `${height}px`)
+      applyPush(height)
     }
     const finish = (): void => {
       window.removeEventListener('pointermove', drag)
