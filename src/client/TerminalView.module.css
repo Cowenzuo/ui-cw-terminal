@@ -82,31 +82,11 @@
   flex: 1;
 }
 
-.toolButton {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: none;
-  border-radius: 5px;
-  padding: 0;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-}
-
-.toolButton:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
-
 .body {
   flex: 1;
   min-height: 0;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
 }
 
 /* Collapse hides the body but keeps the xterm DOM alive (dispose-free). */
@@ -114,13 +94,18 @@
   display: none;
 }
 
-.tabBar {
+/* Terminal list on the right edge: one vertical entry per session. */
+.tabCol {
   flex: none;
+  order: 2;
+  width: 150px;
+  min-width: 0;
   display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 8px 0;
-  overflow-x: auto;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border-left: 1px solid var(--dsw-alias-border-l1);
+  overflow-y: auto;
 }
 
 .tab {
@@ -128,11 +113,10 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 180px;
-  padding: 3px 6px;
-  border-radius: 6px 6px 0 0;
+  max-width: 100%;
+  padding: 4px 6px;
+  border-radius: 6px;
   border: 1px solid transparent;
-  border-bottom: none;
   font-size: 12px;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
@@ -162,10 +146,41 @@
 }
 
 .tabTitle {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Clear/new actions live at the bottom of the terminal list. */
+.tabTools {
+  flex: none;
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-top: 4px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+
+.toolButton {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  padding: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.toolButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
 }
 
 .tabClose {

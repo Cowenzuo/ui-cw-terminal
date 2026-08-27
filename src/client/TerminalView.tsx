@@ -235,6 +235,11 @@ export function TerminalPanel(
     if (activeId === null || terminalRef.current === null) return
     replay(activeId)
     terminalRef.current.focus()
+    // The first fit may have run before any tab existed (syncSize bails on a
+    // null activeId), so re-sync the PTY grid now that one is ready — without
+    // this the PTY stays at its initial 120 columns while xterm fits wider,
+    // and long lines wrap at the wrong width.
+    fitObserverRef.current?.syncSize()
     // eslint-disable-next-line react-hooks/exhaustive-deps -- replay reads the live refs.
   }, [activeId, workspace])
 
@@ -378,6 +383,9 @@ export function TerminalPanel(
         onPointerDown={collapsed ? undefined : startDrag}
       />
       <div className={css.titleBar}>
+        <span className={css.title}>{t('view.title')}</span>
+        <span className={css.workspace} title={workspace}>{workspace ?? t('empty.no-workspace')}</span>
+        <div className={css.spacer} />
         <button
           type="button"
           className={css.collapseButton}
@@ -387,68 +395,61 @@ export function TerminalPanel(
         >
           {collapsed ? <IconChevronUpOutline14 size={14} /> : <IconChevronDownOutline14 size={14} />}
         </button>
-        <span className={css.title}>{t('view.title')}</span>
-        <span className={css.workspace} title={workspace}>{workspace ?? t('empty.no-workspace')}</span>
-        <div className={css.spacer} />
-        <button
-          type="button"
-          className={css.toolButton}
-          aria-label={t('tab.clear')}
-          title={t('tab.clear')}
-          onClick={handleClear}
-        >
-          <IconTrashOutline16 size={14} />
-        </button>
-        <button
-          type="button"
-          className={css.toolButton}
-          aria-label={t('tab.new')}
-          title={t('tab.new')}
-          onClick={handleNew}
-        >
-          <IconPlusOutline16 size={14} />
-        </button>
       </div>
       <div className={clsx(css.body, collapsed && css.bodyHidden)}>
+        <div className={clsx(css.host, workspace === undefined && css.hostHidden)} ref={hostRef} />
         {workspace === undefined ? (
           <div className={css.message}>{t('empty.no-workspace')}</div>
         ) : (
-          <>
-            <div className={css.tabBar} role="tablist">
-              {terminals.map(tab => (
-                <div
-                  key={tab.id}
-                  role="tab"
-                  aria-selected={tab.id === activeId}
-                  className={clsx(css.tab, tab.id === activeId && css.tabActive)}
-                  onClick={() => { setActiveId(tab.id) }}
-                  title={`${tab.title} — ${tab.cwd}`}
+          <div className={css.tabCol} role="tablist" aria-label={t('view.title')}>
+            {terminals.map(tab => (
+              <div
+                key={tab.id}
+                role="tab"
+                aria-selected={tab.id === activeId}
+                className={clsx(css.tab, tab.id === activeId && css.tabActive)}
+                onClick={() => { setActiveId(tab.id) }}
+                title={`${tab.title} — ${tab.cwd}`}
+              >
+                <span className={clsx(css.tabDot, !tab.running && css.tabDotDead)} />
+                <span className={css.tabTitle}>{tab.title}</span>
+                <button
+                  type="button"
+                  className={css.tabClose}
+                  aria-label={t('tab.close')}
+                  title={t('tab.close')}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    handleClose(tab.id)
+                  }}
                 >
-                  <span className={clsx(css.tabDot, !tab.running && css.tabDotDead)} />
-                  <span className={css.tabTitle}>{tab.title}</span>
-                  <button
-                    type="button"
-                    className={css.tabClose}
-                    aria-label={t('tab.close')}
-                    title={t('tab.close')}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      handleClose(tab.id)
-                    }}
-                  >
-                    <IconCloseOutline16 size={12} />
-                  </button>
-                </div>
-              ))}
-            </div>
+                  <IconCloseOutline16 size={12} />
+                </button>
+              </div>
+            ))}
             {loading && <div className={css.message}>{t('state.loading')}</div>}
-          </>
+            <div className={css.tabTools}>
+              <button
+                type="button"
+                className={css.toolButton}
+                aria-label={t('tab.clear')}
+                title={t('tab.clear')}
+                onClick={handleClear}
+              >
+                <IconTrashOutline16 size={14} />
+              </button>
+              <button
+                type="button"
+                className={css.toolButton}
+                aria-label={t('tab.new')}
+                title={t('tab.new')}
+                onClick={handleNew}
+              >
+                <IconPlusOutline16 size={14} />
+              </button>
+            </div>
+          </div>
         )}
-        {/* The host renders UNCONDITIONALLY so the xterm init effect (mounted
-            once) always finds it. A workspace-less boot previously skipped the
-            host render, the effect bailed on a null ref, and the terminal was
-            never initialized after a session was picked. */}
-        <div className={clsx(css.host, workspace === undefined && css.hostHidden)} ref={hostRef} />
       </div>
     </div>
   )
