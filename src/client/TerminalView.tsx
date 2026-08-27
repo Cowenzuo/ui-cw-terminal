@@ -327,12 +327,23 @@ export function TerminalPanel(
 
   const handleClose = (id: string): void => {
     if (workspace === undefined) return
+    const remaining = terminals.filter(tab => tab.id !== id)
     void close(workspace, id, new AbortController().signal)
-    setTerminals(prev => {
-      const next = prev.filter(tab => tab.id !== id)
-      if (activeId === id) setActiveId(next[0]?.id ?? null)
-      return next
-    })
+    if (remaining.length === 0) {
+      // Closing the LAST terminal means the workspace keeps one: spawn a
+      // fresh tab immediately (never leave the list empty).
+      void create({ workspace }, new AbortController().signal).then((result) => {
+        if (!result.ok) return
+        setTerminals([result.value])
+        setActiveId(result.value.id)
+      })
+      setTerminals([])
+      setActiveId(null)
+      return
+    }
+    // More than one left: plain close, focus the adjacent tab.
+    setTerminals(remaining)
+    if (activeId === id) setActiveId(remaining[0]!.id)
   }
 
   // Height drag on the top divider; writes the CSS variable directly during
