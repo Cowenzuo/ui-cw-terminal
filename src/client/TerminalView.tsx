@@ -179,7 +179,7 @@ export function TerminalPanel(
         fontFamily: 'Consolas, "Cascadia Mono", monospace',
         fontSize: 13,
         scrollback: 2000,
-        theme: { background: '#0d1117' },
+        theme: { background: '#000000' },
       })
       const fit = new FitAddon()
       terminal.loadAddon(fit)
