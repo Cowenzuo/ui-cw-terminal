@@ -173,6 +173,21 @@ export function TerminalPanel(
     const host = hostRef.current
     if (host === null) return
     let terminal: Terminal | undefined
+    // ANSI 16-color palettes, theme-aware: the xterm defaults (high-saturation
+    // yellow etc.) are unreadable on a light background, so each theme carries
+    // its own palette — VS Code Dark+ style for dark, deepened colors for light.
+    const DARK_ANSI = {
+      black: '#000000', red: '#cd3131', green: '#0dbc79', yellow: '#e5e510',
+      blue: '#2472c8', magenta: '#bc3fbc', cyan: '#11a8cd', white: '#e5e5e5',
+      brightBlack: '#666666', brightRed: '#f14c4c', brightGreen: '#23d18b', brightYellow: '#f5f543',
+      brightBlue: '#3b8eea', brightMagenta: '#d670d6', brightCyan: '#29b8db', brightWhite: '#e5e5e5',
+    }
+    const LIGHT_ANSI = {
+      black: '#333333', red: '#c42b1c', green: '#237a57', yellow: '#897000',
+      blue: '#005fbf', magenta: '#a626a4', cyan: '#007a8a', white: '#666666',
+      brightBlack: '#666666', brightRed: '#e05040', brightGreen: '#2f9e6e', brightYellow: '#a08a00',
+      brightBlue: '#3b78ff', brightMagenta: '#c54fbe', brightCyan: '#00b0c8', brightWhite: '#999999',
+    }
     // Follow the dsh theme: the tokens live on body (dark = the
     // data-ds-dark-theme attribute), so read them live and re-apply on
     // theme switches instead of hard-coding a dark slab.
@@ -182,9 +197,19 @@ export function TerminalPanel(
       const styles = getComputedStyle(document.body)
       const bg = styles.getPropertyValue('--dsw-alias-bg-base').trim()
       const fg = styles.getPropertyValue('--dsw-alias-label-primary').trim()
+      const dark = document.body.hasAttribute('data-ds-dark-theme')
+      const palette = dark ? DARK_ANSI : LIGHT_ANSI
       current.options.theme = {
         background: bg || '#1e1e1e',
         ...(fg === '' ? {} : { foreground: fg }),
+        ...palette,
+        // Cursor + selection must flip with the theme too, or a dark-style
+        // cursor/selection becomes invisible on a light background.
+        cursor: dark ? '#ffffff' : '#1a1a1a',
+        cursorAccent: dark ? '#000000' : '#ffffff',
+        selectionBackground: dark ? 'rgba(59, 142, 234, 0.45)' : 'rgba(59, 142, 234, 0.30)',
+        selectionForeground: dark ? '#ffffff' : '#1a1a1a',
+        selectionInactiveBackground: dark ? 'rgba(59, 142, 234, 0.25)' : 'rgba(59, 142, 234, 0.18)',
       }
     }
     const themeObserver = new MutationObserver(() => { applyThemeColors() })
