@@ -28,7 +28,7 @@ import {
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { RpcResult } from '@deepseek-ai/dsh-host-apiproxy/api'
 import { NS } from './locales.ts'
-import { TERMINAL_COLS, TERMINAL_ROWS, type TerminalInfo } from '../contract.ts'
+import type { TerminalInfo } from '../contract.ts'
 import type { TerminalClient } from './service.ts'
 import css from './TerminalView.module.css'
 
@@ -38,6 +38,7 @@ export interface TerminalInjected {
   create: TerminalClient['create']
   close: TerminalClient['close']
   send: TerminalClient['send']
+  resize: TerminalClient['resize']
   read: TerminalClient['read']
   clear: TerminalClient['clear']
 }
@@ -64,14 +65,10 @@ const PUSH_CSS = [
   `}`,
 ].join('\n')
 
-/** Font-size floor/ceiling for the fixed-grid auto-fit. */
-const MIN_FONT = 7
-const MAX_FONT = 26
-
 export function TerminalPanel(
   props: PropsRuntime<'shell.overlay'> & InjectFace<TerminalInjected> & PropsLocale<typeof NS>,
 ): React.JSX.Element {
-  const { useSessions, list, create, close, send, read, clear, t } = props
+  const { useSessions, list, create, close, send, resize, read, clear, t } = props
   const sessionId = useSessions(state => state.current)
   const workspace = useSessions(state => (sessionId === undefined ? undefined : state.byId[sessionId]?.cwd))
 
@@ -84,7 +81,7 @@ export function TerminalPanel(
   const panelRef = useRef<HTMLDivElement>(null)
   const hostRef = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
-  const fitRef = useRef<FitAddon | null>(null)
+  const fitObserverRef = useRef<{ observer: ResizeObserver; syncSize: () => void } | null>(null)
   // Read cursor and exit state for the ACTIVE tab, kept in refs so the poll
   // interval never closes over stale state.
   const offsetRef = useRef(0)
@@ -121,12 +118,11 @@ export function TerminalPanel(
     const overlay = document.querySelector('[data-shell-overlay]')
     const column = overlay?.parentElement?.children[1]
     if (!(column instanceof HTMLElement)) return
-    if (px <= COLLAPSED_HEIGHT) {
-      column.style.removeProperty('margin-bottom')
-    } else {
-      column.style.marginBottom = `${px}px`
-      column.style.minHeight = '0'
-    }
+    // Always push by the panel's current height — including the collapsed
+    // bar (30px): removing the margin on collapse would let the conversation
+    // column roll back down over the still-visible collapsed strip.
+    column.style.marginBottom = `${px}px`
+    column.style.minHeight = '0'
   }
 
   /**
@@ -169,57 +165,68 @@ export function TerminalPanel(
     return () => { cancelled = true }
   }, [workspace, list])
 
-  // One xterm instance for the whole panel life; the fit addon drives the
-  // fixed-grid font size (the PTY is spawned at TERMINAL_COLS x TERMINAL_ROWS
-  // and never resized — v0.1).
+  // One xterm instance for the whole panel life. The grid follows the panel:
+  // the FitAddon proposes cols/rows for the container and the resize endpoint
+  // mirrors them into the self-managed PTY (standard terminal behavior — the
+  // official seam cannot do this, hence the direct node-pty).
   useEffect(() => {
     const host = hostRef.current
     if (host === null) return
-    const terminal = new Terminal({
-      cols: TERMINAL_COLS,
-      rows: TERMINAL_ROWS,
-      cursorBlink: true,
-      fontFamily: 'Consolas, "Cascadia Mono", monospace',
-      fontSize: 12,
-      scrollback: 2000,
-      theme: { background: '#0d1117' },
-    })
-    const fit = new FitAddon()
-    terminal.loadAddon(fit)
-    terminal.open(host)
-    terminalRef.current = terminal
-    fitRef.current = fit
-    terminal.onData((data) => {
-      const workspace = workspaceRef.current
-      const id = activeIdRef.current
-      if (workspace === undefined || id === null || exitedRef.current) return
-      void send(workspace, id, data, new AbortController().signal)
-    })
-    // Fixed-grid font autosize: keep TERMINAL_COLS x TERMINAL_ROWS legible in
-    // whatever container size the panel reaches.
-    let fitTimer: number | undefined
-    const fitFont = (): void => {
-      if (fitTimer !== undefined) return
-      fitTimer = window.setTimeout(() => {
-        fitTimer = undefined
+    let terminal: Terminal | undefined
+    try {
+      terminal = new Terminal({
+        cursorBlink: true,
+        fontFamily: 'Consolas, "Cascadia Mono", monospace',
+        fontSize: 13,
+        scrollback: 2000,
+        theme: { background: '#0d1117' },
+      })
+      const fit = new FitAddon()
+      terminal.loadAddon(fit)
+      terminal.open(host)
+      terminalRef.current = terminal
+      // The xterm textarea must hold focus for keyboard input; grab it on
+      // mount and refocus after each tab switch (clicking the view also works).
+      terminal.focus()
+      const syncSize = (): void => {
+        if (host.clientWidth === 0 || host.clientHeight === 0) return
         const proposed = fit.proposeDimensions()
-        if (proposed === undefined) return
-        const current = terminal.options.fontSize ?? 12
-        const byCols = proposed.cols / TERMINAL_COLS
-        const byRows = proposed.rows / TERMINAL_ROWS
-        const scale = Math.min(byCols, byRows)
-        const next = Math.min(MAX_FONT, Math.max(MIN_FONT, Math.round(current * scale * 2) / 2))
-        if (next !== current) terminal.options.fontSize = next
-      }, 80)
+        const terminal = terminalRef.current
+        if (proposed === undefined || terminal === null) return
+        if (terminal.cols === proposed.cols && terminal.rows === proposed.rows) return
+        fit.fit()
+        const workspace = workspaceRef.current
+        const id = activeIdRef.current
+        if (workspace === undefined || id === null) return
+        void resize(workspace, id, terminal.cols, terminal.rows, new AbortController().signal)
+      }
+      // Fit on mount (layout may settle after open) and on container changes.
+      window.setTimeout(syncSize, 0)
+      const observer = new ResizeObserver(() => { syncSize() })
+      observer.observe(host)
+      fitObserverRef.current = { observer, syncSize }
+      terminal.onData((data) => {
+        const workspace = workspaceRef.current
+        const id = activeIdRef.current
+        if (workspace === undefined || id === null || exitedRef.current) return
+        void send(workspace, id, data, new AbortController().signal).then((result) => {
+          // A refused send (e.g. the shell exited mid-keystroke) must not be
+          // silent: surface it in the terminal itself.
+          if (!result.ok) {
+            terminalRef.current?.write(`\r\n\x1b[91m${result.error.message}\x1b[0m\r\n`)
+          }
+        })
+      })
+    } catch (error) {
+      // Never vanish silently: an xterm failure renders a visible placeholder
+      // so the panel does not look like a layout bug.
+      console.error('[ui-cw-terminal] xterm init failed:', error)
+      host.textContent = String(error)
     }
-    const observer = new ResizeObserver(fitFont)
-    observer.observe(host)
     return () => {
-      observer.disconnect()
-      if (fitTimer !== undefined) window.clearTimeout(fitTimer)
-      terminal.dispose()
+      fitObserverRef.current = null
+      terminal?.dispose()
       terminalRef.current = null
-      fitRef.current = null
     }
   }, [])
 
@@ -227,17 +234,37 @@ export function TerminalPanel(
   useEffect(() => {
     if (activeId === null || terminalRef.current === null) return
     replay(activeId)
+    terminalRef.current.focus()
     // eslint-disable-next-line react-hooks/exhaustive-deps -- replay reads the live refs.
   }, [activeId, workspace])
 
   // Output poll: ~100 ms incremental reads for the active tab.
   useEffect(() => {
     if (activeId === null || workspace === undefined) return
+    // Host-side sessions are in-memory (v0.1): if dsh restarts, the polled
+    // session is gone. Rebuild the workspace list once so the host
+    // auto-creates a fresh terminal and the panel recovers without a reload.
+    let reloaded = false
     const timer = window.setInterval(() => {
       if (exitedRef.current) return
       void read(workspace, activeId, offsetRef.current, new AbortController().signal).then((result) => {
-        if (!result.ok || terminalRef.current === null) return
+        if (!result.ok) {
+          if (!reloaded) {
+            reloaded = true
+            void list(workspace, new AbortController().signal).then((r) => {
+              if (!r.ok || r.value.terminals.length === 0) return
+              setTerminals(r.value.terminals)
+              setActiveId(prev => (
+                prev !== null && r.value.terminals.some(tab => tab.id === prev)
+                  ? prev
+                  : r.value.terminals[0]!.id
+              ))
+            })
+          }
+          return
+        }
         const terminal = terminalRef.current
+        if (terminal === null) return
         if (result.value.reset) terminal.reset()
         if (result.value.delta !== '') terminal.write(result.value.delta)
         offsetRef.current = result.value.offset
@@ -250,7 +277,7 @@ export function TerminalPanel(
       })
     }, POLL_MS)
     return () => { window.clearInterval(timer) }
-  }, [activeId, workspace, read, t])
+  }, [activeId, workspace, read, list, t])
 
   // Collapse/expand keeps the official UI push in sync with the panel.
   useEffect(() => {
@@ -305,11 +332,18 @@ export function TerminalPanel(
 
   // Height drag on the top divider; writes the CSS variable directly during
   // the gesture for zero-latency layout, then commits the value to state.
+  // Text selection is suppressed for the gesture: preventDefault on the
+  // pointerdown plus a body-wide user-select none while dragging (the xterm
+  // area keeps its own selectable text otherwise, so the panel itself is not
+  // globally unselectable).
   const startDrag = (event: React.PointerEvent<HTMLDivElement>): void => {
+    event.preventDefault()
     const panel = panelRef.current
     if (panel === null) return
     const startY = event.clientY
     const startHeight = panel.getBoundingClientRect().height
+    const previousSelect = document.body.style.userSelect
+    document.body.style.userSelect = 'none'
     const drag = (move: PointerEvent): void => {
       const height = Math.max(COLLAPSED_HEIGHT + 4, startHeight + startY - move.clientY)
       // Drive the panel's own height directly (React's style height only
@@ -321,6 +355,7 @@ export function TerminalPanel(
     const finish = (): void => {
       window.removeEventListener('pointermove', drag)
       window.removeEventListener('pointerup', finish)
+      document.body.style.userSelect = previousSelect
       document.documentElement.removeAttribute('data-dsh-terminal-dragging')
       setHeightPx(panel.getBoundingClientRect().height)
     }
@@ -406,10 +441,14 @@ export function TerminalPanel(
                 </div>
               ))}
             </div>
-            <div className={css.host} ref={hostRef} />
             {loading && <div className={css.message}>{t('state.loading')}</div>}
           </>
         )}
+        {/* The host renders UNCONDITIONALLY so the xterm init effect (mounted
+            once) always finds it. A workspace-less boot previously skipped the
+            host render, the effect bailed on a null ref, and the terminal was
+            never initialized after a session was picked. */}
+        <div className={clsx(css.host, workspace === undefined && css.hostHidden)} ref={hostRef} />
       </div>
     </div>
   )

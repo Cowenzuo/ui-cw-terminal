@@ -9,8 +9,9 @@
 1. **终端列表**：底部面板 + tab 条，终端按工作区归属；切换会话工作区时显示各自对应的终端列表（切换只换视图，进程保留）
 2. **无记录自动创建**：切入某工作区且该工作区无终端时，自动 spawn 默认终端（cwd = 工作区根，shell 按平台：powershell.exe / zsh / bash）
 3. **操作**：新建（+）、关闭（×）、清空内容（垃圾桶图标）；面板可拖高（顶部把手）与整体收起
-4. **实时输出**：100ms 轮询增量拉取（v0.1 传输层），xterm.js 渲染（含 ANSI 序列、光标、滚动回看）
-5. **退出感知**：shell 进程退出后 tab 状态点变红、面板提示退出码、输入自动禁用
+4. **实时输出**：100ms 轮询增量拉取（v0.1 传输层），xterm.js 渲染（ANSI 序列、光标、2000 行回滚 + 可见滚动条）
+5. **标准网格**：xterm 随面板尺寸 fit，resize 实时同步到 PTY（自管 node-pty）—— 与 VS Code 终端一致，字号恒定
+6. **退出感知**：shell 进程退出后 tab 状态点变红、面板提示退出码、输入自动禁用
 
 ### 架构与数据流
 
@@ -19,16 +20,17 @@
 ┌─────────────────────┐              ┌──────────────────────────────┐
 │ xterm.js 渲染        │  ── send ──▶ │ TerminalManager               │
 │ tab 条 + 面板几何     │  ◀─ read ──  │  Map<workspace, Session[]>   │
-│ 100ms 轮询 read      │              │  Session = subprocess PTY     │
+│ fit → resize 同步    │  ── resize ─▶│  Session = PtySession        │
 └─────────────────────┘              │  + 输出滚动缓冲（游标单调）     │
         ▲ RPC /terminal              └──────────────────────────────┘
-        │                                ▲ ctx.subprocess.spawnTerminal
-        └──────── 官方连接通道 ───────────┘（官方 PTY seam，node-pty）
+        │                                ▲ node-pty（require.cache 复用）
+        └──────── 官方连接通道 ───────────┘（宿主已加载的实例，零 native 安装）
 ```
 
-- RPC 端点：`list / create / close / send / read / clear`
+- RPC 端点：`list / create / close / send / resize / read / clear`
 - `read` 返回 `{ delta, offset, reset, exited, exitCode }`：offset 为字符游标（clear 归零、滚动裁剪后 `reset` 全量重绘）
-- 会话仅存内存（v0.1）：重启 dsh 全部清空；`list` 空工作区自动创建
+- **PTY 自管**：官方 subprocess seam 隐藏了 node-pty 的 resize（其消费方是模型后台任务），插件直接使用宿主进程已加载的 node-pty（`require.cache` 复用，不声明依赖、不二次安装），从而支持标准 resize 交互
+- 会话仅存内存（v0.1）：重启 dsh 全部清空；客户端轮询检测到会话丢失会自动重建列表
 
 ### 目录结构
 
@@ -37,7 +39,8 @@
 ├── tsdown.config.ts      # node 半 + 浏览器半（xterm 内联 + CSS 注入管线）
 ├── src/
 │   ├── contract.ts       # RPC 契约（终端信息 / 各端点请求响应）
-│   ├── handler.ts        # node 半区：会话管理 + PTY seam + 滚动缓冲
+│   ├── pty.ts            # node-pty 复用（require.cache）+ PtySession 接口
+│   ├── handler.ts        # node 半区：会话管理 + PTY seam + 滚动缓冲 + resize
 │   ├── index.ts          # node 半 apply：注册 /terminal 通道 + 退出清理
 │   └── client/
 │       ├── index.ts      # 浏览器 apply：shell.overlay 注册底部面板
@@ -61,11 +64,11 @@ pnpm test      # vitest（12 个：自动创建/容量/增量读取/裁剪/退�
 
 ### 已知限制
 
-- 固定 120×40 行列（官方 subprocess seam 无 resize 通道），容器变化时**字体自适应缩放**保持网格完整
 - 输出走 RPC 轮询（100ms），非推送；高频输出有至多一轮询周期的延迟
-- 会话仅本次运行，dsh 重启即清空（无持久化）
+- 会话仅本次运行，dsh 重启即清空（无持久化）；轮询会自动重建丢失的会话
+- PTY 为自管 node-pty：依赖宿主已加载 subprocess-local（其顶层 import node-pty），宿主移除该插件时终端无法启动（会报清晰错误）
 - 终端权限 = 宿主进程权限（沙箱由 dsh 侧策略决定）
-- 面板右缘跟随 `--dsh-fileexplorer-width`（文件工作台宽度）；文件工作台未安装时退化为全宽
+- 面板左缘实测侧边栏宽度（官方无该 CSS 变量），右缘跟随 `--dsh-fileexplorer-width`（文件工作台）；文件工作台未安装时右缘退化为全宽
 
 ---
 

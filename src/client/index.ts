@@ -43,6 +43,7 @@ export function apply(ctx: Context): void {
       create: client.create,
       close: client.close,
       send: client.send,
+      resize: client.resize,
       read: client.read,
       clear: client.clear,
     }),

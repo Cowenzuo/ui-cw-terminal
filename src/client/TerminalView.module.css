@@ -21,6 +21,8 @@
   height: 5px;
   cursor: ns-resize;
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .divider:hover {
@@ -191,6 +193,31 @@
   min-height: 0;
   padding: 4px 8px 8px;
   overflow: hidden;
+}
+
+/* Workspace-less boot keeps the host mounted (xterm inits once) but hidden. */
+.hostHidden {
+  display: none;
+}
+
+/* Visible scrollback scrollbar: xterm keeps 2000 lines but draws no scrollbar
+   by default, so long output looks stuck. Theme tokens keep it native. */
+.host :global(.xterm-viewport) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--dsw-alias-border-l3) transparent;
+}
+
+.host :global(.xterm-viewport::-webkit-scrollbar) {
+  width: 8px;
+}
+
+.host :global(.xterm-viewport::-webkit-scrollbar-thumb) {
+  background: var(--dsw-alias-border-l3);
+  border-radius: 4px;
+}
+
+.host :global(.xterm-viewport::-webkit-scrollbar-track) {
+  background: transparent;
 }
 
 .host :global(.xterm) {

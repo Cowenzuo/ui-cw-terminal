@@ -13,9 +13,9 @@
  * failures.
  */
 import { isAbsolute, parse } from 'node:path'
-import type { SubprocessTerminalHandle, SubprocessTerminalSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type { RpcResult } from '@deepseek-ai/dsh-host-apiproxy/api'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
+import type { PtySession, PtySpawnOptions } from './pty.ts'
 import {
   TERMINAL_COLS,
   TERMINAL_ROWS,
@@ -30,8 +30,8 @@ export type {
   TerminalListRequest,
 } from './contract.ts'
 
-/** PTY spawn seam: the default is the host's ctx.subprocess handle (injected by apply). */
-export type SpawnTerminal = (spec: SubprocessTerminalSpawnSpec) => Promise<SubprocessTerminalHandle>
+/** PTY spawn seam: node-pty by default (self-managed), a fake in tests. */
+export type SpawnPty = (argv: readonly string[], options: PtySpawnOptions) => PtySession
 
 /** Shell argv by platform; overridable for tests and exotic deployments. */
 export function defaultShellArgv(): string[] {
@@ -42,7 +42,7 @@ export function defaultShellArgv(): string[] {
 
 export interface TerminalHandlerOptions {
   /** PTY spawner; tests inject a fake. */
-  spawnTerminal?: SpawnTerminal
+  spawnPty?: SpawnPty
   /** Shell argv; defaults to the platform shell. */
   shellArgv?: string[]
   /** Per-workspace tab cap; extra creates are refused. */
@@ -62,10 +62,10 @@ function isQualifiedAbsolutePath(path: string): boolean {
   return parse(path).root.length >= 3
 }
 
-/** One live terminal session: the PTY handle plus the output scrollback. */
+/** One live terminal session: the PTY plus the output scrollback. */
 interface TerminalSession {
   info: TerminalInfo
-  handle: SubprocessTerminalHandle
+  pty: PtySession
   /** UTF-8 output accumulated since the last `clear`, kept within the cap. */
   buffer: string
   /** Characters dropped off the buffer head (keeps read cursors monotonic). */
@@ -93,7 +93,7 @@ export interface TerminalChannelHandler extends ConnectionRpcHandler {
  * @returns handler satisfying the ConnectionRpcHandler contract.
  */
 export function createTerminalHandler(options: TerminalHandlerOptions = {}): TerminalChannelHandler {
-  const spawnTerminal = options.spawnTerminal
+  const spawnPty = options.spawnPty
   const shellArgv = options.shellArgv ?? defaultShellArgv()
   const maxPerWorkspace = options.maxPerWorkspace ?? DEFAULT_MAX_PER_WORKSPACE
   const scrollbackBytes = options.scrollbackBytes ?? DEFAULT_SCROLLBACK_BYTES
@@ -146,17 +146,18 @@ export function createTerminalHandler(options: TerminalHandlerOptions = {}): Ter
   }
 
   async function spawnSession(workspace: string, cwd: string, title: string): Promise<TerminalSession> {
-    if (spawnTerminal === undefined) {
-      throw new Error('terminal handler has no spawnTerminal provider (apply must inject ctx.subprocess)')
+    if (spawnPty === undefined) {
+      throw new Error('terminal handler has no spawnPty provider (apply must inject the node-pty spawner)')
     }
-    const handle = await spawnTerminal({
-      argv: shellArgv,
+    const pty = spawnPty(shellArgv, {
       cwd,
-      // TERM drives xterm rendering; the provider layers this over its scrub.
-      env: { TERM: 'xterm-256color' },
+      // node-pty REPLACES the environment with the given object (unlike the
+      // official seam's merge semantics) — spread process.env first or the
+      // shell loses PATH/SystemRoot and misbehaves silently.
+      env: { ...process.env, TERM: 'xterm-256color' },
       rows: TERMINAL_ROWS,
       cols: TERMINAL_COLS,
-      graceMs: 1000,
+      name: 'xterm-256color',
     })
     const session: TerminalSession = {
       info: {
@@ -166,20 +167,16 @@ export function createTerminalHandler(options: TerminalHandlerOptions = {}): Ter
         createdAt: now(),
         running: true,
       },
-      handle,
+      pty,
       buffer: '',
       dropped: 0,
       exited: false,
       exitCode: null,
     }
-    handle.output.on('data', (chunk: Buffer) => { appendOutput(session, chunk.toString()) })
-    handle.done.then((outcome) => {
+    pty.onData((data) => { appendOutput(session, data) })
+    pty.onExit((event) => {
       session.exited = true
-      session.exitCode = outcome.exitCode
-      session.info.running = false
-    }).catch(() => {
-      session.exited = true
-      session.exitCode = null
+      session.exitCode = typeof event.exitCode === 'number' ? event.exitCode : null
       session.info.running = false
     })
     return session
@@ -246,7 +243,7 @@ export function createTerminalHandler(options: TerminalHandlerOptions = {}): Ter
     if (endpoint === 'close') {
       sessionsOf(workspace).delete(id)
       try {
-        await session.handle.terminate()
+        session.pty.kill()
       } catch {
         // Best effort: the process may already be gone; the tab is closed either way.
       }
@@ -257,9 +254,24 @@ export function createTerminalHandler(options: TerminalHandlerOptions = {}): Ter
       if (typeof data !== 'string') return badRequest('send needs a string data field')
       if (session.exited) return badRequest('terminal session has exited')
       try {
-        await session.handle.write(data)
+        session.pty.write(data)
       } catch (error) {
         return { ok: false, error: { code: 'internal', message: `terminal write failed: ${String(error)}`, details: {} } }
+      }
+      return { ok: true, value: { ok: true } }
+    }
+    if (endpoint === 'resize') {
+      const cols = (payload as { cols?: unknown } | null)?.cols
+      const rows = (payload as { rows?: unknown } | null)?.rows
+      if (typeof cols !== 'number' || typeof rows !== 'number' || !Number.isFinite(cols) || !Number.isFinite(rows)
+        || cols < 2 || rows < 1) {
+        return badRequest('resize needs positive numeric cols and rows')
+      }
+      if (session.exited) return badRequest('terminal session has exited')
+      try {
+        session.pty.resize(Math.floor(cols), Math.floor(rows))
+      } catch (error) {
+        return { ok: false, error: { code: 'internal', message: `terminal resize failed: ${String(error)}`, details: {} } }
       }
       return { ok: true, value: { ok: true } }
     }
@@ -297,11 +309,17 @@ export function createTerminalHandler(options: TerminalHandlerOptions = {}): Ter
     return badRequest(`unknown terminal endpoint ${JSON.stringify(endpoint)}`)
   }
 
-  /** Host teardown: terminate every live PTY and drop all sessions. */
+  /** Host teardown: kill every live PTY and drop all sessions. */
   channel.terminateAll = async (): Promise<void> => {
     const all = [...sessions.values()].flatMap(list => [...list.values()])
     sessions.clear()
-    await Promise.allSettled(all.map(session => session.handle.terminate()))
+    for (const session of all) {
+      try {
+        session.pty.kill()
+      } catch {
+        // Already gone; teardown is best-effort.
+      }
+    }
   }
 
   return channel

@@ -19,6 +19,7 @@ export interface TerminalClient {
   create(request: TerminalCreateRequest, signal: AbortSignal): Promise<RpcResult<TerminalInfo>>
   close(workspace: string, id: string, signal: AbortSignal): Promise<RpcResult<{ closed: boolean }>>
   send(workspace: string, id: string, data: string, signal: AbortSignal): Promise<RpcResult<{ ok: true }>>
+  resize(workspace: string, id: string, cols: number, rows: number, signal: AbortSignal): Promise<RpcResult<{ ok: true }>>
   read(workspace: string, id: string, offset: number, signal: AbortSignal): Promise<RpcResult<TerminalReadResult>>
   clear(workspace: string, id: string, signal: AbortSignal): Promise<RpcResult<TerminalClearResult>>
 }
@@ -44,6 +45,10 @@ export function createTerminalClient(ctx: Context): TerminalClient {
     },
     send: async (workspace, id, data, signal) => {
       const result = await connection.rpc.call('/terminal', 'send', { workspace, id, data }, signal)
+      return result as RpcResult<{ ok: true }>
+    },
+    resize: async (workspace, id, cols, rows, signal) => {
+      const result = await connection.rpc.call('/terminal', 'resize', { workspace, id, cols, rows }, signal)
       return result as RpcResult<{ ok: true }>
     },
     read: async (workspace, id, offset, signal) => {

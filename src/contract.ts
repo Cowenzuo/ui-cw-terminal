@@ -55,6 +55,14 @@ export interface TerminalSendRequest {
   data: string
 }
 
+/** resize request: follow the visible xterm grid (self-managed PTY resizes). */
+export interface TerminalResizeRequest {
+  workspace: string
+  id: string
+  cols: number
+  rows: number
+}
+
 /**
  * read request: pull output appended since `offset` (character index into the
  * host's scrollback). Polled by the client (~100 ms) — the v0.1 transport.
@@ -92,6 +100,6 @@ export interface TerminalClearResult {
   offset: number
 }
 
-/** Fixed PTY size (v0.1): no resize channel exists on the official seam. */
+/** Initial PTY grid; the client follows with resize after fitting xterm. */
 export const TERMINAL_COLS = 120
 export const TERMINAL_ROWS = 40
