@@ -173,18 +173,35 @@ export function TerminalPanel(
     const host = hostRef.current
     if (host === null) return
     let terminal: Terminal | undefined
+    // Follow the dsh theme: the tokens live on body (dark = the
+    // data-ds-dark-theme attribute), so read them live and re-apply on
+    // theme switches instead of hard-coding a dark slab.
+    const applyThemeColors = (): void => {
+      const current = terminalRef.current
+      if (current === null) return
+      const styles = getComputedStyle(document.body)
+      const bg = styles.getPropertyValue('--dsw-alias-bg-base').trim()
+      const fg = styles.getPropertyValue('--dsw-alias-label-primary').trim()
+      current.options.theme = {
+        background: bg || '#1e1e1e',
+        ...(fg === '' ? {} : { foreground: fg }),
+      }
+    }
+    const themeObserver = new MutationObserver(() => { applyThemeColors() })
     try {
       terminal = new Terminal({
         cursorBlink: true,
         fontFamily: 'Consolas, "Cascadia Mono", monospace',
         fontSize: 13,
         scrollback: 2000,
-        theme: { background: '#000000' },
+        theme: { background: '#1e1e1e' },
       })
       const fit = new FitAddon()
       terminal.loadAddon(fit)
       terminal.open(host)
       terminalRef.current = terminal
+      applyThemeColors()
+      themeObserver.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'class', 'style'] })
       // The xterm textarea must hold focus for keyboard input; grab it on
       // mount and refocus after each tab switch (clicking the view also works).
       terminal.focus()
@@ -225,6 +242,7 @@ export function TerminalPanel(
     }
     return () => {
       fitObserverRef.current = null
+      themeObserver.disconnect()
       terminal?.dispose()
       terminalRef.current = null
     }

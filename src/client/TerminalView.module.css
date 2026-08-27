@@ -10,7 +10,6 @@
   flex-direction: column;
   background: var(--dsw-alias-surface-1);
   border-top: 1px solid var(--dsw-alias-border-l2);
-  box-shadow: 0 -8px 24px rgb(0 0 0 / 0.12);
   /* The overlay layer is pointer-transparent; the panel takes its own input. */
   pointer-events: auto;
   min-width: 0;
