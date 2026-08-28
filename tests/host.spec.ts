@@ -146,6 +146,25 @@ describe('terminal send/read/clear', () => {
     expect(read.value.delta).toBe('')
   })
 
+  it('clears the scrollback on resize so ConPTY replays cannot duplicate', async () => {
+    const { spawn, ptys } = fakeSpawner()
+    const handler = createTerminalHandler({ spawnPty: spawn })
+    const listed = await handler('list', { workspace: WORKSPACE }, signal) as { value: { terminals: { id: string }[] } }
+    const id = listed.value.terminals[0]!.id
+    ptys[0]!.output('Windows PowerShell banner\r\nPS> ')
+    const before = await handler('read', { workspace: WORKSPACE, id, offset: 0 }, signal) as { value: { delta: string } }
+    expect(before.value.delta).toContain('Windows PowerShell')
+    const resized = await handler('resize', { workspace: WORKSPACE, id, cols: 100, rows: 24 }, signal)
+    expect(resized).toEqual({ ok: true, value: { ok: true } })
+    expect(ptys[0]!.resizes).toEqual([{ cols: 100, rows: 24 }])
+    // The replay after resize becomes the new baseline; the old scrollback is gone.
+    const after = await handler('read', { workspace: WORKSPACE, id, offset: 0 }, signal) as { value: { delta: string } }
+    expect(after.value.delta).toBe('')
+    ptys[0]!.output('PS> ')
+    const replayed = await handler('read', { workspace: WORKSPACE, id, offset: 0 }, signal) as { value: { delta: string } }
+    expect(replayed.value.delta).toBe('PS> ')
+  })
+
   it('reports exit state and refuses input after the process died', async () => {
     const { spawn, ptys } = fakeSpawner()
     const handler = createTerminalHandler({ spawnPty: spawn })

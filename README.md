@@ -69,16 +69,9 @@ pnpm test      # vitest（12 个：自动创建/容量/增量读取/裁剪/退�
 - PTY 为自管 node-pty：依赖宿主已加载 subprocess-local（其顶层 import node-pty），宿主移除该插件时终端无法启动（会报清晰错误）
 - 终端权限 = 宿主进程权限（沙箱由 dsh 侧策略决定）
 - 面板左缘实测侧边栏宽度（官方无该 CSS 变量），右缘跟随 `--dsh-fileexplorer-width`（文件工作台）；文件工作台未安装时右缘退化为全宽
-
-### 已知缺陷（未修复）
-
-- **拖动面板高度（resize）后出现重复/交错的 banner 与提示符内容**（"残影"但可从 buffer
-  复制，说明内容确实存在于输出流）。与早期"刷新后 banner 刷屏"疑似同根。
-  排查路径（下次）：二分服务端/客户端 —— read 全量对比服务端 buffer 是否有重复内容：
-  - 服务端重复 → ConPTY 在 resize 时重放/重绘输出（node-pty 1.2.0-beta.15 Windows 行为），
-    考虑 resize 前暂停轮询或 resize 后清 buffer
-  - 服务端干净 → xterm 5.5 在 fit/reflow（行数减少推入 scrollback）与轮询 write 并发时的
-    buffer 错乱，考虑 resize 期间暂停 write 或升级 xterm 验证
+- **resize 会清空滚动历史**：Windows ConPTY 在每次 resize 后重放屏幕内容（banner+提示符），
+  若不清空会累积成重复"残影"；清空后重放成为新基线，客户端拖动稳定后 reset+全量重绘对齐
+  （代价：resize 前的滚动输出不可回看）
 
 ---
 

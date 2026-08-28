@@ -173,6 +173,7 @@ export function TerminalPanel(
     const host = hostRef.current
     if (host === null) return
     let terminal: Terminal | undefined
+    let reconcileTimer: number | undefined
     // ANSI 16-color palettes, theme-aware: the xterm defaults (high-saturation
     // yellow etc.) are unreadable on a light background, so each theme carries
     // its own palette — VS Code Dark+ style for dark, deepened colors for light.
@@ -230,6 +231,7 @@ export function TerminalPanel(
       // The xterm textarea must hold focus for keyboard input; grab it on
       // mount and refocus after each tab switch (clicking the view also works).
       terminal.focus()
+      let reconcileTimer: number | undefined
       const syncSize = (): void => {
         if (host.clientWidth === 0 || host.clientHeight === 0) return
         const proposed = fit.proposeDimensions()
@@ -240,7 +242,18 @@ export function TerminalPanel(
         const workspace = workspaceRef.current
         const id = activeIdRef.current
         if (workspace === undefined || id === null) return
-        void resize(workspace, id, terminal.cols, terminal.rows, new AbortController().signal)
+        void resize(workspace, id, terminal.cols, terminal.rows, new AbortController().signal).then((result) => {
+          // The host cleared its scrollback on resize (ConPTY replays the
+          // screen), so reconcile the view once the drag settles: reset and
+          // replay from offset 0, or duplicated banner/prompt lines pile up.
+          if (!result.ok) return
+          if (reconcileTimer !== undefined) window.clearTimeout(reconcileTimer)
+          reconcileTimer = window.setTimeout(() => {
+            reconcileTimer = undefined
+            const active = activeIdRef.current
+            if (active !== null) replay(active)
+          }, 250)
+        })
       }
       // Fit on mount (layout may settle after open) and on container changes.
       window.setTimeout(syncSize, 0)
@@ -267,12 +280,12 @@ export function TerminalPanel(
     }
     return () => {
       fitObserverRef.current = null
+      if (reconcileTimer !== undefined) window.clearTimeout(reconcileTimer)
       themeObserver.disconnect()
       terminal?.dispose()
       terminalRef.current = null
     }
   }, [])
-
   // Tab switch: reset the screen and replay the new tab's buffer.
   useEffect(() => {
     if (activeId === null || terminalRef.current === null) return

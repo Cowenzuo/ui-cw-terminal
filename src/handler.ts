@@ -273,6 +273,13 @@ export function createTerminalHandler(options: TerminalHandlerOptions = {}): Ter
       } catch (error) {
         return { ok: false, error: { code: 'internal', message: `terminal resize failed: ${String(error)}`, details: {} } }
       }
+      // Windows ConPTY replays the visible screen (banner + prompt) into the
+      // output stream after every resize; without this, each drag appends
+      // another copy and the terminal fills with duplicated "ghost" lines.
+      // Clearing the scrollback makes the replay the new baseline; the client
+      // reconciles (reset + full redraw) right after.
+      session.buffer = ''
+      session.dropped = 0
       return { ok: true, value: { ok: true } }
     }
     if (endpoint === 'read') {
