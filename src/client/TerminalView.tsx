@@ -93,13 +93,21 @@ export function TerminalPanel(
   const exitedRef = useRef(false)
   const workspaceRef = useRef<string | undefined>(undefined)
   const activeIdRef = useRef<string | null>(null)
+  // While true, the output poll stands down: a resize wipes the host buffer
+  // and ConPTY replays the screen with a burst of escape sequences; writing
+  // those in parallel with the reset+redraw splits sequences mid-stream and
+  // their fragments flash as literal characters ({{, ;44h, ...).
+  const resizingRef = useRef(false)
   workspaceRef.current = workspace
   activeIdRef.current = activeId
 
   /** Replay the full host buffer into the (freshly reset) terminal. */
-  const replay = (id: string): void => {
+  const replay = (id: string, onDone?: () => void): void => {
     const terminal = terminalRef.current
-    if (terminal === null || workspace === undefined) return
+    if (terminal === null || workspace === undefined) {
+      onDone?.()
+      return
+    }
     offsetRef.current = 0
     exitedRef.current = false
     terminal.reset()
@@ -109,6 +117,7 @@ export function TerminalPanel(
         offsetRef.current = result.value.offset
         exitedRef.current = result.value.exited
       }
+      onDone?.()
     })
   }
 
@@ -249,14 +258,20 @@ export function TerminalPanel(
         if (workspace === undefined || id === null) return
         void resize(workspace, id, terminal.cols, terminal.rows, new AbortController().signal).then((result) => {
           // The host cleared its scrollback on resize (ConPTY replays the
-          // screen), so reconcile the view once the drag settles: reset and
-          // replay from offset 0, or duplicated banner/prompt lines pile up.
+          // screen), so reconcile the view once the drag settles: pause the
+          // poll, reset and replay from offset 0, then resume — or duplicated
+          // banners pile up and replayed escape sequences fragment.
           if (!result.ok) return
+          resizingRef.current = true
           if (reconcileTimer !== undefined) window.clearTimeout(reconcileTimer)
           reconcileTimer = window.setTimeout(() => {
             reconcileTimer = undefined
             const active = activeIdRef.current
-            if (active !== null) replay(active)
+            if (active === null) {
+              resizingRef.current = false
+              return
+            }
+            replay(active, () => { resizingRef.current = false })
           }, 250)
         })
       }
@@ -312,7 +327,7 @@ export function TerminalPanel(
     // auto-creates a fresh terminal and the panel recovers without a reload.
     let reloaded = false
     const timer = window.setInterval(() => {
-      if (exitedRef.current) return
+      if (resizingRef.current || exitedRef.current) return
       void read(workspace, activeId, offsetRef.current, new AbortController().signal).then((result) => {
         if (!result.ok) {
           if (!reloaded) {
