@@ -46,8 +46,13 @@ export interface TerminalInjected {
 const POLL_MS = 100
 /** Default expanded height in px. */
 const DEFAULT_HEIGHT = 240
-/** Collapsed bar height: just the title strip. */
+/** Collapsed bar height: just the title strip (state, toggled by the button). */
 const COLLAPSED_HEIGHT = 30
+/** Drag floor: the smallest usable panel height, clearly above the collapsed
+ * strip so "collapsed" stays a distinct state, not a drag position. */
+const MIN_DRAG_HEIGHT = 80
+/** Height drag ceiling: share of the viewport height the panel may reach. */
+const MAX_HEIGHT_RATIO = 0.8
 /** CSS variable driving the official UI push; also read by the stylesheet. */
 const HEIGHT_VAR = '--dsh-terminal-height'
 /**
@@ -417,7 +422,14 @@ export function TerminalPanel(
     const previousSelect = document.body.style.userSelect
     document.body.style.userSelect = 'none'
     const drag = (move: PointerEvent): void => {
-      const height = Math.max(COLLAPSED_HEIGHT + 4, startHeight + startY - move.clientY)
+      // Height clamps: never below the usable floor (80px — collapsing is a
+      // distinct button state at 30px, not a drag position), never above 80%
+      // of the viewport (the title bar and collapse affordance stay reachable).
+      const maxHeight = window.innerHeight * MAX_HEIGHT_RATIO
+      const height = Math.min(
+        maxHeight,
+        Math.max(MIN_DRAG_HEIGHT, startHeight + startY - move.clientY),
+      )
       // Drive the panel's own height directly (React's style height only
       // commits on pointerup via setHeightPx) plus the push variable.
       panel.style.height = `${height}px`
