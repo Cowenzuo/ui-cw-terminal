@@ -146,23 +146,44 @@ describe('terminal send/read/clear', () => {
     expect(read.value.delta).toBe('')
   })
 
-  it('clears the scrollback on resize so ConPTY replays cannot duplicate', async () => {
+  it('swallows the ConPTY screen redraw after resize and delivers it once as a snapshot', async () => {
     const { spawn, ptys } = fakeSpawner()
     const handler = createTerminalHandler({ spawnPty: spawn })
     const listed = await handler('list', { workspace: WORKSPACE }, signal) as { value: { terminals: { id: string }[] } }
     const id = listed.value.terminals[0]!.id
     ptys[0]!.output('Windows PowerShell banner\r\nPS> ')
-    const before = await handler('read', { workspace: WORKSPACE, id, offset: 0 }, signal) as { value: { delta: string } }
-    expect(before.value.delta).toContain('Windows PowerShell')
     const resized = await handler('resize', { workspace: WORKSPACE, id, cols: 100, rows: 24 }, signal)
     expect(resized).toEqual({ ok: true, value: { ok: true } })
     expect(ptys[0]!.resizes).toEqual([{ cols: 100, rows: 24 }])
-    // The replay after resize becomes the new baseline; the old scrollback is gone.
-    const after = await handler('read', { workspace: WORKSPACE, id, offset: 0 }, signal) as { value: { delta: string } }
-    expect(after.value.delta).toBe('')
-    ptys[0]!.output('PS> ')
-    const replayed = await handler('read', { workspace: WORKSPACE, id, offset: 0 }, signal) as { value: { delta: string } }
-    expect(replayed.value.delta).toBe('PS> ')
+    // ConPTY redraws the screen (split across two chunks): the redraw body
+    // must NOT enter the transcript — only the trailing cursor position.
+    ptys[0]!.output('\u001b[?25l\u001b[HWindows PowerShell\u001b[K\r\nCopyright (C) Microsoft')
+    ptys[0]!.output(' Corporation. All rights reserved.\u001b[K\r\n\u001b[K\r\nPS> \u001b[K\r\n\u001b[K\u001b[24;40H\u001b[?25h')
+    const fullReplay = '\u001b[?25l\u001b[HWindows PowerShell\u001b[K\r\nCopyright (C) Microsoft Corporation. All rights reserved.\u001b[K\r\n\u001b[K\r\nPS> \u001b[K\r\n\u001b[K\u001b[24;40H\u001b[?25h'
+    const read = await handler('read', { workspace: WORKSPACE, id, offset: 0 }, signal) as { value: { delta: string; offset: number; reset: boolean; screen?: string } }
+    expect(read.value.delta).toBe('Windows PowerShell banner\r\nPS> \u001b[24;40H\u001b[?25h')
+    // The snapshot rides once with a full reset (client replays transcript + snapshot).
+    expect(read.value.reset).toBe(true)
+    expect(read.value.screen).toBe(fullReplay)
+    // Delivered once: the next read carries no snapshot.
+    const next = await handler('read', { workspace: WORKSPACE, id, offset: read.value.offset }, signal) as { value: { screen?: string } }
+    expect(next.value.screen).toBeUndefined()
+    // Real output after the redraw passes through untouched.
+    ptys[0]!.output('dir\r\n')
+    const after = await handler('read', { workspace: WORKSPACE, id, offset: read.value.offset }, signal) as { value: { delta: string } }
+    expect(after.value.delta).toBe('dir\r\n')
+  })
+
+  it('releases held bytes as output when no show-cursor arrives (not a redraw)', async () => {
+    const { spawn, ptys } = fakeSpawner()
+    const handler = createTerminalHandler({ spawnPty: spawn, replayPendingLimit: 8 })
+    const listed = await handler('list', { workspace: WORKSPACE }, signal) as { value: { terminals: { id: string }[] } }
+    const id = listed.value.terminals[0]!.id
+    await handler('resize', { workspace: WORKSPACE, id, cols: 100, rows: 24 }, signal)
+    // No \x1b[?25h ever arrives and the run exceeds the pending cap: real output.
+    ptys[0]!.output('genuine-output')
+    const read = await handler('read', { workspace: WORKSPACE, id, offset: 0 }, signal) as { value: { delta: string } }
+    expect(read.value.delta).toBe('genuine-output')
   })
 
   it('reports exit state and refuses input after the process died', async () => {

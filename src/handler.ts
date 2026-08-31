@@ -49,6 +49,9 @@ export interface TerminalHandlerOptions {
   maxPerWorkspace?: number
   /** Scrollback byte cap per session; older output is dropped. */
   scrollbackBytes?: number
+  /** Replay-swallow pending cap: a pending byte run larger than any real
+   * ConPTY redraw is treated as genuine output and released. */
+  replayPendingLimit?: number
   /** Clock seam for createdAt. */
   now?: () => number
 }
@@ -74,10 +77,36 @@ interface TerminalSession {
   exited: boolean
   /** Top-level process exit code; null when unknown (signal death). */
   exitCode: number | null
+  /**
+   * ConPTY replay-swallow state. After every resize the pty REDRAWS the
+   * screen into the output stream (`\x1b[?25l` … line-by-line `\x1b[K`
+   * redraw … `\x1b[?25h`): those bytes are a redraw, not output. They must
+   * never enter the transcript — otherwise every drag appends a full screen
+   * copy that scrolls into the client's scrollback (copyable ghost lines)
+   * and re-injects on every attach replay. The swallow keeps only the
+   * replay's trailing cursor-position sequence + `\x1b[?25h` in the
+   * transcript (the live cursor state) and stores the FULL redraw as a
+   * one-shot screen snapshot, delivered once through `read` so the client
+   * can re-converge its screen model to the PTY's.
+   */
+  swallow: { active: boolean; pending: string }
+  /** One-shot post-resize screen snapshot, cleared once delivered. */
+  screen: string
 }
 
 const DEFAULT_MAX_PER_WORKSPACE = 8
 const DEFAULT_SCROLLBACK_BYTES = 512 * 1024
+const DEFAULT_REPLAY_PENDING_LIMIT = 64 * 1024
+
+/** The last cursor-positioning sequence inside a replay (row/col home,
+ * row/col force, column advance, or plain home) — the only state worth
+ * keeping from a ConPTY redraw. */
+function lastCursorSequence(replay: string): string | null {
+  const pattern = /\u001b\[(?:\d+;\d+[Hf]|\d*[CH])/g
+  let last: string | null = null
+  for (let m = pattern.exec(replay); m !== null; m = pattern.exec(replay)) last = m[0]
+  return last
+}
 
 /**
  * The channel handler function; `terminateAll` is attached for host teardown
@@ -97,6 +126,7 @@ export function createTerminalHandler(options: TerminalHandlerOptions = {}): Ter
   const shellArgv = options.shellArgv ?? defaultShellArgv()
   const maxPerWorkspace = options.maxPerWorkspace ?? DEFAULT_MAX_PER_WORKSPACE
   const scrollbackBytes = options.scrollbackBytes ?? DEFAULT_SCROLLBACK_BYTES
+  const replayPendingLimit = options.replayPendingLimit ?? DEFAULT_REPLAY_PENDING_LIMIT
   const now = options.now ?? Date.now
   // workspace → sessionId → session
   const sessions = new Map<string, Map<string, TerminalSession>>()
@@ -127,8 +157,34 @@ export function createTerminalHandler(options: TerminalHandlerOptions = {}): Ter
   }
 
   /** Drop the oldest bytes when the scrollback exceeds its cap. */
-  function appendOutput(session: TerminalSession, text: string): void {
+function appendOutput(session: TerminalSession, text: string): void {
     if (text.length === 0) return
+    if (session.swallow.active) {
+      session.swallow.pending += text
+      const end = session.swallow.pending.indexOf('\u001b[?25h')
+      if (end < 0) {
+        // The replay is still streaming (it always ends with the show-cursor
+        // sequence). A pending run far beyond any real redraw means the
+        // shell never replayed (or its redraw shape differs): release the
+        // bytes as genuine output instead of holding them forever.
+        if (session.swallow.pending.length > replayPendingLimit) {
+          text = session.swallow.pending
+          session.swallow = { active: false, pending: '' }
+        } else {
+          return
+        }
+      } else {
+        const rest = session.swallow.pending.slice(end + '\u001b[?25h'.length)
+        const replay = session.swallow.pending.slice(0, end)
+        session.swallow = { active: false, pending: '' }
+        const cursor = lastCursorSequence(replay)
+        // The transcript keeps only the live cursor state; the FULL redraw is
+        // the one-shot screen snapshot (replacing any older one).
+        session.screen = replay + '\u001b[?25h'
+        if (cursor === null && rest === '') return
+        text = `${cursor ?? ''}\u001b[?25h${rest}`
+      }
+    }
     session.buffer += text
     const bytes = Buffer.byteLength(session.buffer)
     if (bytes > scrollbackBytes) {
@@ -172,6 +228,8 @@ export function createTerminalHandler(options: TerminalHandlerOptions = {}): Ter
       dropped: 0,
       exited: false,
       exitCode: null,
+      swallow: { active: false, pending: '' },
+      screen: '',
     }
     pty.onData((data) => { appendOutput(session, data) })
     pty.onExit((event) => {
@@ -268,18 +326,19 @@ export function createTerminalHandler(options: TerminalHandlerOptions = {}): Ter
         return badRequest('resize needs positive numeric cols and rows')
       }
       if (session.exited) return badRequest('terminal session has exited')
+      // ConPTY answers every resize by REDRAWING the screen into the output
+      // stream. Those bytes are a redraw, not output: swallow them (keeping
+      // only the trailing cursor position) so the transcript stays a pure
+      // output log — otherwise each drag appends a full screen copy that
+      // scrolls into the client's scrollback as copyable ghost lines and
+      // re-injects on every attach replay.
+      session.swallow = { active: true, pending: '' }
       try {
         session.pty.resize(Math.floor(cols), Math.floor(rows))
       } catch (error) {
+        session.swallow = { active: false, pending: '' }
         return { ok: false, error: { code: 'internal', message: `terminal resize failed: ${String(error)}`, details: {} } }
       }
-      // Windows ConPTY replays the visible screen (banner + prompt) into the
-      // output stream after every resize; without this, each drag appends
-      // another copy and the terminal fills with duplicated "ghost" lines.
-      // Clearing the scrollback makes the replay the new baseline; the client
-      // reconciles (reset + full redraw) right after.
-      session.buffer = ''
-      session.dropped = 0
       return { ok: true, value: { ok: true } }
     }
     if (endpoint === 'read') {
@@ -288,6 +347,25 @@ export function createTerminalHandler(options: TerminalHandlerOptions = {}): Ter
         return badRequest('read needs a non-negative numeric offset')
       }
       const total = session.dropped + session.buffer.length
+      // A pending one-shot screen snapshot rides the NEXT read as a full
+      // reset: the client clears its screen, replays the whole transcript
+      // (pure history) and then applies the snapshot — its screen model
+      // re-converges to the PTY's exactly once per resize.
+      if (session.screen !== '') {
+        const screen = session.screen
+        session.screen = ''
+        return {
+          ok: true,
+          value: {
+            delta: session.buffer,
+            offset: total,
+            reset: true,
+            exited: session.exited,
+            exitCode: session.exitCode,
+            screen,
+          },
+        }
+      }
       // Nothing new since the client's cursor.
       if (offset >= total) {
         return { ok: true, value: { delta: '', offset: total, reset: false, exited: session.exited, exitCode: session.exitCode } }
@@ -311,6 +389,9 @@ export function createTerminalHandler(options: TerminalHandlerOptions = {}): Ter
     if (endpoint === 'clear') {
       session.buffer = ''
       session.dropped = 0
+      // A pending resize snapshot is a stale redraw: it must not re-draw the
+      // PTY's screen over the freshly cleared view.
+      session.screen = ''
       return { ok: true, value: { offset: 0 } }
     }
     return badRequest(`unknown terminal endpoint ${JSON.stringify(endpoint)}`)

@@ -75,10 +75,16 @@ export interface TerminalReadRequest {
 
 /**
  * read response. `reset` means the client's offset fell off the scrollback
- * edge, so `delta` carries the full current buffer and the client must
- * clear its screen before writing it. `exited` marks the shell process gone;
- * `exitCode` is the top-level process's code (null when the provider could
- * not report one).
+ * edge (or a screen snapshot is attached — see `screen`), so `delta` carries
+ * the full current buffer and the client must clear its screen before
+ * writing it. `screen` is the ONE-SHOT ConPTY screen snapshot captured after
+ * the latest resize: the host swallows screen redraws from the transcript
+ * (they are a redraw, not output) but delivers the latest one exactly once
+ * so the client can re-converge its screen model to the PTY's — applied
+ * right after `delta` on a fresh screen, it draws the PTY's current state
+ * without polluting the transcript or the scrollback. `exited` marks the
+ * shell process gone; `exitCode` is the top-level process's code (null when
+ * the provider could not report one).
  */
 export interface TerminalReadResult {
   delta: string
@@ -87,6 +93,8 @@ export interface TerminalReadResult {
   reset: boolean
   exited: boolean
   exitCode: number | null
+  /** One-shot post-resize screen snapshot ('' when none pending). */
+  screen?: string
 }
 
 /** clear request: wipe the terminal contents (host buffer + client screen). */

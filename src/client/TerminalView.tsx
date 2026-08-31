@@ -7,9 +7,16 @@
  * the file explorer dock through that plugin's width variable.
  *
  * One xterm instance is reused across tabs: switching tabs resets the screen
- * and replays the host scrollback (read from offset 0). Output is polled at
- * ~100 ms through the read endpoint (the v0.1 transport; the host buffer
- * keeps character cursors monotonic). The workspace list is the terminal
+ * and replays the host transcript (read from offset 0) — the same "replay the
+ * session transcript on attach" model the reference terminal (better-sidebar)
+ * uses over its WebSocket, here over the v0.1 RPC poll: output is polled at
+ * ~100 ms through the read endpoint and written to xterm in order, exactly
+ * once. Grid ownership is split: WIDTH belongs to the PTY (its line wrapping
+ * is the truth — a cols change resizes it and the host swallows ConPTY's
+ * screen redraw, delivering it once as a snapshot so the view re-converges);
+ * HEIGHT belongs to the client (xterm reflows freely, the PTY's rows only
+ * ever GROW to a high-water mark — shrinking never notifies the PTY, so a
+ * height drag produces no replay at all). The workspace list is the terminal
  * list: switching sessions swaps the visible tabs — host sessions are keyed
  * per workspace and survive the switch, only the view changes.
  */
@@ -93,31 +100,54 @@ export function TerminalPanel(
   const exitedRef = useRef(false)
   const workspaceRef = useRef<string | undefined>(undefined)
   const activeIdRef = useRef<string | null>(null)
-  // While true, the output poll stands down: a resize wipes the host buffer
-  // and ConPTY replays the screen with a burst of escape sequences; writing
-  // those in parallel with the reset+redraw splits sequences mid-stream and
-  // their fragments flash as literal characters ({{, ;44h, ...).
-  const resizingRef = useRef(false)
+  // While a tab-switch transcript replay is in flight (reset + read(0) +
+  // write), the poll must stand down: its reads would race the replay's
+  // read(0) and double-write the transcript over the fresh screen.
+  const replayInFlightRef = useRef(false)
+  // Rows the LAST fit pulled back from the scrollback (grow): the screen
+  // snapshot that follows a resize redraws the PTY's current screen, whose
+  // erase-lines would wipe those pulled lines in place (they are back in the
+  // viewport, no longer in the scrollback). Scrolling them up by exactly the
+  // pulled count first puts them back into the scrollback — history
+  // preserved, screen re-converged, no duplication. Shrinks need no
+  // protection: the reflow already pushed the truncated lines into the
+  // scrollback and the snapshot's redraw matches the PTY's content.
+  const snapshotScrollRef = useRef(0)
+  // The last grid actually sent to the ACTIVE tab's PTY. Height is client
+  // territory (see syncSize): row changes reach the PTY only on a cols
+  // change or when the viewport grows beyond the sent rows, so the pair
+  // tracks the per-tab watermark and resets on tab switch.
+  const ptySizeRef = useRef<{ cols: number; rows: number } | null>(null)
+  // Press position for the title-bar toggle (a selection drag must not toggle).
+  const titleDownRef = useRef<{ x: number; y: number } | null>(null)
   workspaceRef.current = workspace
   activeIdRef.current = activeId
 
-  /** Replay the full host buffer into the (freshly reset) terminal. */
-  const replay = (id: string, onDone?: () => void): void => {
+  /** Replay the full host transcript into the (freshly reset) terminal.
+   *  Only used for tab/workspace switches — the reference-terminal "replay
+   *  the transcript on attach" step. Never triggered by resize: ConPTY
+   *  replays flow through the poll like ordinary output. */
+  const replay = (id: string): void => {
     const terminal = terminalRef.current
-    if (terminal === null || workspace === undefined) {
-      onDone?.()
-      return
-    }
+    // Live ref, not the render-scope value: this function is captured by
+    // effect closures that must see the CURRENT workspace even when the
+    // panel mounted before any session existed.
+    const ws = workspaceRef.current
+    if (terminal === null || ws === undefined) return
+    replayInFlightRef.current = true
     offsetRef.current = 0
     exitedRef.current = false
     terminal.reset()
-    void read(workspace, id, 0, new AbortController().signal).then((result) => {
+    void read(ws, id, 0, new AbortController().signal).then((result) => {
+      replayInFlightRef.current = false
       if (result.ok) {
         terminal.write(result.value.delta)
         offsetRef.current = result.value.offset
         exitedRef.current = result.value.exited
+        if (result.value.screen !== undefined && result.value.screen !== '') {
+          terminal.write(result.value.screen)
+        }
       }
-      onDone?.()
     })
   }
 
@@ -187,7 +217,7 @@ export function TerminalPanel(
     const host = hostRef.current
     if (host === null) return
     let terminal: Terminal | undefined
-    let reconcileTimer: number | undefined
+    let fitTimer: number | undefined
     // ANSI 16-color palettes, theme-aware: the xterm defaults (high-saturation
     // yellow etc.) are unreadable on a light background, so each theme carries
     // its own palette — VS Code Dark+ style for dark, deepened colors for light.
@@ -245,39 +275,58 @@ export function TerminalPanel(
       // The xterm textarea must hold focus for keyboard input; grab it on
       // mount and refocus after each tab switch (clicking the view also works).
       terminal.focus()
-      let reconcileTimer: number | undefined
       const syncSize = (): void => {
         if (host.clientWidth === 0 || host.clientHeight === 0) return
         const proposed = fit.proposeDimensions()
         const terminal = terminalRef.current
         if (proposed === undefined || terminal === null) return
         if (terminal.cols === proposed.cols && terminal.rows === proposed.rows) return
+        const beforeRows = terminal.rows
+        const preViewportY = terminal.buffer.active.viewportY
         fit.fit()
         const workspace = workspaceRef.current
         const id = activeIdRef.current
-        if (workspace === undefined || id === null) return
-        void resize(workspace, id, terminal.cols, terminal.rows, new AbortController().signal).then((result) => {
-          // The host cleared its scrollback on resize (ConPTY replays the
-          // screen), so reconcile the view once the drag settles: pause the
-          // poll, reset and replay from offset 0, then resume — or duplicated
-          // banners pile up and replayed escape sequences fragment.
-          if (!result.ok) return
-          resizingRef.current = true
-          if (reconcileTimer !== undefined) window.clearTimeout(reconcileTimer)
-          reconcileTimer = window.setTimeout(() => {
-            reconcileTimer = undefined
-            const active = activeIdRef.current
-            if (active === null) {
-              resizingRef.current = false
-              return
-            }
-            replay(active, () => { resizingRef.current = false })
-          }, 250)
-        })
+        if (workspace === undefined || id === null) {
+          return
+        }
+        // Ownership split: WIDTH belongs to the PTY (its wrapping is the
+        // truth) — a cols change resizes it, ConPTY replays the screen, and
+        // the host swallows + delivers it once as a snapshot. HEIGHT belongs
+        // to the client: row changes never reach the PTY (no replay at all)
+        // except when the viewport grows beyond the PTY's high-water mark —
+        // then the PTY rows grow once. Shrinking never notifies the PTY.
+        // Whenever an RPC IS sent, rows = the CURRENT viewport rows: the
+        // snapshot's line count must equal the client's viewport rows, or its
+        // overflow scrolls into the scrollback (duplicate content).
+        const pty = ptySizeRef.current
+        const colsChanged = pty === null || pty.cols !== terminal.cols
+        const growsBeyond = terminal.rows > (pty?.rows ?? 0)
+        if (colsChanged || growsBeyond) {
+          ptySizeRef.current = { cols: terminal.cols, rows: terminal.rows }
+          // The snapshot that follows a grow reflow-pulled history into the
+          // viewport; scroll it back before the PTY's screen redraws over it.
+          snapshotScrollRef.current = replayInFlightRef.current
+            ? 0
+            : Math.min(Math.max(0, terminal.rows - beforeRows), preViewportY)
+          void resize(workspace, id, terminal.cols, terminal.rows, new AbortController().signal)
+        } else {
+          snapshotScrollRef.current = 0
+        }
+      }
+      // Debounced fit: a drag fires a ResizeObserver event per row change —
+      // fitting on each one would resize the PTY per change and the screen
+      // snapshot would re-sync (reset + transcript replay) per change. Fit
+      // once, ~150 ms after the size settles: one resize, one snapshot.
+      const scheduleFit = (): void => {
+        if (fitTimer !== undefined) window.clearTimeout(fitTimer)
+        fitTimer = window.setTimeout(() => {
+          fitTimer = undefined
+          syncSize()
+        }, 150)
       }
       // Fit on mount (layout may settle after open) and on container changes.
       window.setTimeout(syncSize, 0)
-      const observer = new ResizeObserver(() => { syncSize() })
+      const observer = new ResizeObserver(() => { scheduleFit() })
       observer.observe(host)
       fitObserverRef.current = { observer, syncSize }
       terminal.onData((data) => {
@@ -300,15 +349,19 @@ export function TerminalPanel(
     }
     return () => {
       fitObserverRef.current = null
-      if (reconcileTimer !== undefined) window.clearTimeout(reconcileTimer)
+      if (fitTimer !== undefined) window.clearTimeout(fitTimer)
       themeObserver.disconnect()
       terminal?.dispose()
       terminalRef.current = null
     }
   }, [])
-  // Tab switch: reset the screen and replay the new tab's buffer.
+  // Tab switch: reset the screen and replay the new tab's transcript. The
+  // PTY-size watermark is per tab — clear it so the next fit re-establishes
+  // the switched-to PTY's grid.
   useEffect(() => {
     if (activeId === null || terminalRef.current === null) return
+    ptySizeRef.current = null
+    snapshotScrollRef.current = 0
     replay(activeId)
     terminalRef.current.focus()
     // The first fit may have run before any tab existed (syncSize bails on a
@@ -327,8 +380,13 @@ export function TerminalPanel(
     // auto-creates a fresh terminal and the panel recovers without a reload.
     let reloaded = false
     const timer = window.setInterval(() => {
-      if (resizingRef.current || exitedRef.current) return
+      // Stand down while a tab-switch transcript replay owns the terminal.
+      if (replayInFlightRef.current || exitedRef.current) return
       void read(workspace, activeId, offsetRef.current, new AbortController().signal).then((result) => {
+        // The tab may have switched while this read was in flight (the
+        // replay reset the terminal); the new tab's replay covers those
+        // bytes — discard rather than write into the wrong view.
+        if (replayInFlightRef.current || activeIdRef.current !== activeId) return
         if (!result.ok) {
           if (!reloaded) {
             reloaded = true
@@ -346,8 +404,23 @@ export function TerminalPanel(
         }
         const terminal = terminalRef.current
         if (terminal === null) return
-        if (result.value.reset) terminal.reset()
-        if (result.value.delta !== '') terminal.write(result.value.delta)
+        if (result.value.screen !== undefined && result.value.screen !== '') {
+          // One-shot post-resize screen snapshot. The delta carries the full
+          // buffer (reset:true) but the transcript content is already in the
+          // view — discard it. First scroll the reflow-pulled lines back into
+          // the scrollback (the snapshot's erase-lines would otherwise wipe
+          // them in place), then draw the PTY's current screen: the viewport
+          // re-converges to the PTY's model while the history stays.
+          const pulled = snapshotScrollRef.current
+          snapshotScrollRef.current = 0
+          if (pulled > 0) terminal.write(`\u001b[${pulled}S`)
+          terminal.write(result.value.screen)
+        } else {
+          if (result.value.reset) terminal.reset()
+          if (result.value.delta !== '') {
+            terminal.write(result.value.delta)
+          }
+        }
         offsetRef.current = result.value.offset
         if (result.value.exited) {
           exitedRef.current = true
