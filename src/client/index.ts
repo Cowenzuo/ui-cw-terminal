@@ -14,8 +14,12 @@
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only: the 'shell.overlay' SlotMap row (declared by ui-layout) and the
 // ctx.locale / ctx.slots Context merges must be in the program for the
-// register calls to type.
+// register calls to type; the ui-renderer package now owns the `ctx.slots`
+// Context merge.
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer'
+// The ui-session package declares the useSessions standard-prop merge.
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { LocaleDict, LocaleId } from '@deepseek-ai/dsh-client-locale/client'
 import { createTerminalClient } from './service.ts'
 import { TerminalPanel, type TerminalInjected } from './TerminalView.tsx'

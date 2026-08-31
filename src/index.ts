@@ -28,7 +28,6 @@ export function apply(ctx: Context): void {
   ctx.effect(() => ctx.connection.rpc.handle(
     '/terminal',
     handler,
-    { authority: 'trusted-host' },
   ), 'ui-cw-terminal: /terminal channel')
   // dsh shutdown: tear every PTY down with the plugin.
   ctx.effect(() => () => { void handler.terminateAll() }, 'ui-cw-terminal: session teardown')

@@ -44,6 +44,12 @@
                                           "@deepseek-ai/dsh-client-ui-slots":  [
                                                                                     "D:/framework/deepseek-harness/packages/client/ui-slots/lib/types/index.d.ts"
                                                                                 ],
+                                          "@deepseek-ai/dsh-client-ui-renderer":  [
+                                                                                         "D:/framework/deepseek-harness/packages/client/ui-renderer/lib/types/client/index.d.ts"
+                                                                                     ],
+                                          "@deepseek-ai/dsh-client-ui-session/client":  [
+                                                                                                "D:/framework/deepseek-harness/packages/client/ui-session/lib/types/client/index.d.ts"
+                                                                                            ],
                                           "@deepseek-ai/dsh-client-ui-primitives":  [
                                                                                          "D:/framework/deepseek-harness/packages/client/ui-primitives/lib/types/index.d.ts"
                                                                                      ],
@@ -57,11 +63,11 @@
                                                                                     "D:/framework/deepseek-harness/packages/typert/registry/lib/types/index.d.ts"
                                                                                 ],
                                           "@deepseek-ai/dsh-host-webserver":  [
-                                                                                  "D:/framework/deepseek-harness/packages/host/webserver/lib/types/index.d.ts"
-                                                                              ],
+                                                                                   "D:/framework/deepseek-harness/packages/host/webserver/lib/types/index.d.ts"
+                                                                               ],
                                           "@deepseek-ai/dsh-invariants":  [
-                                                                              "D:/framework/deepseek-harness/packages/runtime-diagnostics/invariants/lib/types/index.d.ts"
-                                                                          ],
+                                                                               "D:/framework/deepseek-harness/packages/runtime-diagnostics/invariants/lib/types/index.d.ts"
+                                                                           ],
                                           "@deepseek-ai/dsh-client-ui-layout/client":  [
                                                                                            "D:/framework/deepseek-harness/packages/client/ui-layout/lib/types/client/index.d.ts"
                                                                                        ]
