@@ -15,16 +15,38 @@
   min-width: 0;
 }
 
+/* Top drag line: an absolute overlay (takes NO layout space, so the title
+   bar below it is the whole visible strip and the title centers exactly)
+   with the fileexplorer's hairline treatment — a 1px line that appears on
+   hover/active; the 6px box is the hit area, half above the panel edge. */
 .divider {
-  flex: none;
-  height: 5px;
+  position: absolute;
+  top: -3px;
+  left: 0;
+  right: 0;
+  height: 6px;
+  z-index: 1;
   cursor: ns-resize;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
 }
 
-.divider:hover {
+.divider::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 2px;
+  height: 1px;
+  background: var(--dsw-alias-border-l2);
+  opacity: 0;
+  transition: opacity 120ms var(--ds-ease-in-out);
+}
+
+.divider:hover::after,
+.divider:active::after {
+  opacity: 1;
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
@@ -35,7 +57,15 @@
   gap: 6px;
   padding: 2px 8px;
   min-height: 24px;
+  box-sizing: border-box; /* min-height includes padding/border: the bar is exactly 24px */
   border-bottom: 1px solid var(--dsw-alias-border-l1);
+  cursor: pointer; /* the whole bar toggles collapse/expand */
+}
+
+/* Collapsed: the strip is just the title bar — let it fill the panel so the
+   title sits at the strip's visual center (not top-anchored). */
+.panel[data-collapsed] .titleBar {
+  flex: 1 1 auto;
 }
 
 .collapseButton {
@@ -62,6 +92,7 @@
   flex: none;
   font-size: 12px;
   font-weight: 600;
+  line-height: 1; /* glyph box hugs the font — flex centering is exact */
   color: var(--dsw-alias-label-primary);
 }
 
@@ -73,6 +104,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11px;
+  line-height: 1;
   font-family: var(--ds-font-family-code);
   color: var(--dsw-alias-label-tertiary);
 }
