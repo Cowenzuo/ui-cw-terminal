@@ -87,7 +87,8 @@ export function TerminalPanel(
   const [terminals, setTerminals] = useState<TerminalInfo[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
-  const [collapsed, setCollapsed] = useState(false)
+  // Default-collapsed: the dock opens as a slim strip; expand on demand.
+  const [collapsed, setCollapsed] = useState(true)
   const [heightPx, setHeightPx] = useState(DEFAULT_HEIGHT)
 
   const panelRef = useRef<HTMLDivElement>(null)
@@ -547,9 +548,26 @@ export function TerminalPanel(
         className={css.divider}
         role="separator"
         aria-label={t('view.divider')}
-        onPointerDown={collapsed ? undefined : startDrag}
+        onPointerDown={(event) => {
+          event.stopPropagation()
+          if (!collapsed) startDrag(event)
+        }}
       />
-      <div className={css.titleBar}>
+      <div
+        className={css.titleBar}
+        onPointerDown={(event) => { titleDownRef.current = { x: event.clientX, y: event.clientY } }}
+        onClick={(event) => {
+          // Seamless toggle: a text-selection drag or a click with a live
+          // selection must not collapse the panel (the workspace path is
+          // copyable); the collapse button stops propagation itself.
+          const selection = window.getSelection()
+          if (selection !== null && selection.toString() !== '') return
+          const start = titleDownRef.current
+          titleDownRef.current = null
+          if (start !== null && Math.abs(event.clientX - start.x) + Math.abs(event.clientY - start.y) > 4) return
+          setCollapsed(prev => !prev)
+        }}
+      >
         <span className={css.title}>{t('view.title')}</span>
         <span className={css.workspace} title={workspace}>{workspace ?? t('empty.no-workspace')}</span>
         <div className={css.spacer} />
@@ -558,7 +576,7 @@ export function TerminalPanel(
           className={css.collapseButton}
           aria-label={collapsed ? t('view.expand') : t('view.collapse')}
           title={collapsed ? t('view.expand') : t('view.collapse')}
-          onClick={() => { setCollapsed(prev => !prev) }}
+          onClick={(event) => { event.stopPropagation(); setCollapsed(prev => !prev) }}
         >
           {collapsed ? <IconChevronUpOutline14 size={14} /> : <IconChevronDownOutline14 size={14} />}
         </button>
