@@ -62,6 +62,19 @@ const MIN_DRAG_HEIGHT = 80
 const MAX_HEIGHT_RATIO = 0.8
 /** CSS variable driving the official UI push; also read by the stylesheet. */
 const HEIGHT_VAR = '--dsh-terminal-height'
+
+/**
+ * Publish the panel height to BOTH the panel element and the document root:
+ * right docks (ui-cw-textviewer) read it via
+ * `bottom: var(--dsh-terminal-height, 0px)` so they never cover the terminal
+ * and rise as it expands — same public-geometry contract as the file
+ * explorer dock's `--dsh-fileexplorer-width` on the root.
+ */
+function publishHeight(panel: HTMLElement, px: number): void {
+  panel.style.setProperty(HEIGHT_VAR, `${px}px`)
+  document.documentElement.style.setProperty(HEIGHT_VAR, `${px}px`)
+}
+
 /**
  * Root-level push stylesheet: keeps the transition curve for the push (the
  * actual margin is applied imperatively — see applyPush — because this
@@ -439,7 +452,7 @@ export function TerminalPanel(
     const panel = panelRef.current
     if (panel === null) return
     const px = collapsed ? COLLAPSED_HEIGHT : heightPx
-    panel.style.setProperty(HEIGHT_VAR, `${px}px`)
+    publishHeight(panel, px)
     applyPush(px)
   }, [collapsed, heightPx])
 
@@ -522,7 +535,7 @@ export function TerminalPanel(
       // Drive the panel's own height directly (React's style height only
       // commits on pointerup via setHeightPx) plus the push variable.
       panel.style.height = `${height}px`
-      panel.style.setProperty(HEIGHT_VAR, `${height}px`)
+      publishHeight(panel, height)
       applyPush(height)
     }
     const finish = (): void => {
