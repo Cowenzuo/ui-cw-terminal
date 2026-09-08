@@ -5,9 +5,12 @@
  *
  * The panel pushes the official UI up through a `#root { margin-bottom }`
  * stylesheet driven by a CSS variable (the same technique the file explorer
- * dock validates for margin-right), and its right edge yields to the file
- * explorer dock through that plugin's width variable — the two docks never
- * overlap. The panel follows the currently selected session's workspace
+ * dock validates for margin-right). Its horizontal box mirrors the measured
+ * conversation column, so squeezes from the built-in left sidebar and
+ * right-sidebar track (files / text preview) carry through to the dock; the
+ * right inset additionally clears the fileexplorer dock via CSS max() with
+ * that plugin's width variable — the docks never overlap. The panel follows
+ * the currently selected session's workspace
  * through the global session hooks; each workspace shows its own terminal
  * tab list (auto-created on first visit).
  */

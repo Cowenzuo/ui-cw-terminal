@@ -2,9 +2,12 @@
  * Terminal panel: a bottom dock rendered into the official `shell.overlay`
  * slot. Geometry is fully owned by this component — no official source
  * changes: a `#root { margin-bottom: var(--dsh-terminal-height) }` stylesheet
- * pushes the conversation area up (the fileexplorer-validated technique), the
- * panel is `position: fixed` on the bottom edge, and its right edge yields to
- * the file explorer dock through that plugin's width variable.
+ * pushes the conversation column up (the fileexplorer-validated technique).
+ * The panel is `position: fixed` on the bottom edge, and its horizontal box
+ * mirrors the measured conversation column, so squeezes from the built-in
+ * left sidebar and right-sidebar track (files / text preview) carry through;
+ * the right inset additionally clears the fileexplorer dock overlay via
+ * `max(gap, var(--dsh-fileexplorer-width))`.
  *
  * One xterm instance is reused across tabs: switching tabs resets the screen
  * and replays the host transcript (read from offset 0) — the same "replay the
@@ -184,18 +187,29 @@ export function TerminalPanel(
   }
 
   /**
-   * Keep the panel's left edge clear of the sidebar column: the sidebar stays
-   * full-height (only the conversation column is pushed), so a full-width
-   * panel would cover its bottom strip. The sidebar width has no CSS
-   * variable to read (unlike the file explorer dock's --dsh-fileexplorer-width
-   * used by the panel's right edge), so the first frame child is measured.
+   * Keep the panel's horizontal box under the conversation column (the
+   * frame's 2nd element child): the dock is bottom-mounted on the
+   * conversation, so it must ride that column's left/right edges. The
+   * official layout squeezes the column between the left sidebar and the
+   * built-in right-sidebar track, and only the conversation column is pushed
+   * up — a panel spanning the old full width would keep its strip beneath
+   * the full-height side columns. The right inset also clears the
+   * fileexplorer dock overlay through CSS max() with its width variable:
+   * when that dock's own margin-right reflows the root, the measured gap
+   * already covers it (adding the variable would double-count); when the
+   * overlay sits without reflowing the frame, the variable alone keeps the
+   * strip clear.
    */
-  const applySidebarGap = (): void => {
+  const applyConversationBox = (): void => {
     const panel = panelRef.current
     const overlay = document.querySelector('[data-shell-overlay]')
     if (panel === null || overlay === null) return
-    const sidebar = overlay.parentElement?.children[0]
-    panel.style.left = sidebar instanceof HTMLElement ? `${sidebar.offsetWidth}px` : '0px'
+    const column = overlay.parentElement?.children[1]
+    if (!(column instanceof HTMLElement)) return
+    const rect = column.getBoundingClientRect()
+    const gap = Math.max(0, window.innerWidth - rect.right)
+    panel.style.left = `${Math.round(rect.left)}px`
+    panel.style.right = `max(${Math.round(gap)}px, var(--dsh-fileexplorer-width, 0px))`
   }
 
   // Workspace switch: reload the workspace's tab list (auto-creating its
@@ -456,16 +470,18 @@ export function TerminalPanel(
     applyPush(px)
   }, [collapsed, heightPx])
 
-  // Sidebar width tracking: the panel's left edge follows the sidebar column
-  // (collapse/expand and drags change it at runtime). The right edge rides
-  // the file explorer dock's --dsh-fileexplorer-width variable (CSS).
+  // Conversation-column tracking: the panel's horizontal box mirrors the
+  // conversation column, which the official layout squeezes between the left
+  // sidebar and the built-in right-sidebar track (collapse/expand, drags and
+  // panel shows all change it at runtime). The right inset additionally
+  // yields to the fileexplorer dock via CSS max() (see applyConversationBox).
   useEffect(() => {
-    applySidebarGap()
+    applyConversationBox()
     const overlay = document.querySelector('[data-shell-overlay]')
-    const sidebar = overlay?.parentElement?.children[0]
-    if (!(sidebar instanceof HTMLElement)) return
-    const observer = new ResizeObserver(() => { applySidebarGap() })
-    observer.observe(sidebar)
+    const column = overlay?.parentElement?.children[1]
+    if (!(column instanceof HTMLElement)) return
+    const observer = new ResizeObserver(() => { applyConversationBox() })
+    observer.observe(column)
     return () => { observer.disconnect() }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- stable helper reading live DOM.
   }, [])
